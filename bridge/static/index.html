@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Colby Bridge Wizard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen flex items-center justify-center">
+  <div class="w-full max-w-lg p-8 space-y-6">
+    <h1 class="text-2xl font-bold text-center">Colby Bridge Wizard</h1>
+    <p class="text-sm text-gray-400 text-center">
+      Authenticate with Cloudflare, create a tunnel &amp; VPC service, and get
+      the binding config for your Worker.
+    </p>
+
+    <!-- Step 1: API Token -->
+    <div id="step-auth" class="space-y-3">
+      <label class="block text-sm font-medium" for="apiToken">Cloudflare API Token</label>
+      <input
+        id="apiToken"
+        type="password"
+        placeholder="Bearer token with Tunnel + Service permissions"
+        class="w-full rounded bg-gray-800 border border-gray-700 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+      />
+      <label class="block text-sm font-medium" for="accountId">Account ID</label>
+      <input
+        id="accountId"
+        type="text"
+        placeholder="Cloudflare Account ID"
+        class="w-full rounded bg-gray-800 border border-gray-700 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+      />
+      <button
+        onclick="authenticate()"
+        class="w-full rounded bg-blue-600 hover:bg-blue-700 px-4 py-2 text-sm font-medium transition"
+      >
+        Authenticate &amp; Create Tunnel
+      </button>
+    </div>
+
+    <!-- Step 2: Result -->
+    <div id="step-result" class="hidden space-y-3">
+      <div class="rounded bg-gray-800 p-4 space-y-2">
+        <p class="text-xs text-gray-400">Tunnel ID</p>
+        <p id="tunnelId" class="font-mono text-sm break-all"></p>
+      </div>
+      <div class="rounded bg-gray-800 p-4 space-y-2">
+        <p class="text-xs text-gray-400">VPC Service ID</p>
+        <p id="serviceId" class="font-mono text-sm break-all"></p>
+      </div>
+      <div class="rounded bg-gray-800 p-4 space-y-2">
+        <p class="text-xs text-gray-400">Add to wrangler.jsonc</p>
+        <pre id="wranglerSnippet" class="font-mono text-xs whitespace-pre-wrap break-all text-green-400"></pre>
+      </div>
+      <button
+        onclick="copySnippet()"
+        class="w-full rounded bg-green-600 hover:bg-green-700 px-4 py-2 text-sm font-medium transition"
+      >
+        Copy to Clipboard
+      </button>
+    </div>
+
+    <!-- Status -->
+    <p id="status" class="text-center text-sm text-yellow-400"></p>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    async function authenticate() {
+      const token = $("apiToken").value.trim();
+      const accountId = $("accountId").value.trim();
+      if (!token || !accountId) {
+        $("status").textContent = "Please fill in both fields.";
+        return;
+      }
+
+      $("status").textContent = "Creating tunnel...";
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      };
+      const baseUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
+
+      try {
+        // 1. Create Tunnel
+        const tunnelName = `colby-bridge-${Date.now()}`;
+        const tunnelRes = await fetch(`${baseUrl}/cfd_tunnel`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            name: tunnelName,
+            tunnel_secret: btoa(crypto.randomUUID()),
+          }),
+        });
+        const tunnelData = await tunnelRes.json();
+        if (!tunnelData.success) throw new Error(tunnelData.errors?.[0]?.message || "Tunnel creation failed");
+        const tunnelId = tunnelData.result.id;
+
+        $("status").textContent = "Creating VPC service...";
+
+        // 2. Create VPC Service
+        const svcRes = await fetch(`${baseUrl}/gateway/virtual_networks`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            name: `colby-vpc-${Date.now()}`,
+            comment: "Colby Bridge VPC service",
+          }),
+        });
+        const svcData = await svcRes.json();
+        if (!svcData.success) throw new Error(svcData.errors?.[0]?.message || "VPC service creation failed");
+        const serviceId = svcData.result.id;
+
+        // 3. Display results
+        $("tunnelId").textContent = tunnelId;
+        $("serviceId").textContent = serviceId;
+        $("wranglerSnippet").textContent = JSON.stringify(
+          {
+            vpc_services: [
+              {
+                binding: "LOCAL_MAC",
+                service: serviceId,
+              },
+            ],
+          },
+          null,
+          2
+        );
+
+        $("step-auth").classList.add("hidden");
+        $("step-result").classList.remove("hidden");
+        $("status").textContent = "Done!";
+      } catch (err) {
+        $("status").textContent = `Error: ${err.message}`;
+      }
+    }
+
+    function copySnippet() {
+      const text = $("wranglerSnippet").textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        $("status").textContent = "Copied to clipboard!";
+      });
+    }
+  </script>
+</body>
+</html>
