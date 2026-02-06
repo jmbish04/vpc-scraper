@@ -1,14 +1,18 @@
-"""Medium scraper – routine, authenticated article extraction via CDP."""
+"""Medium scraper – routine, authenticated article extraction via Playwright."""
 
 from __future__ import annotations
 
-import pychrome
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-router = APIRouter()
+from app.toolkit import (
+    manager,
+    goto,
+    extract_text,
+    wait_for_selector,
+)
 
-CDP_URL = "http://host.docker.internal:9222"
+router = APIRouter()
 
 
 class MediumRequest(BaseModel):
@@ -26,34 +30,15 @@ async def scrape_medium(req: MediumRequest):
     """Navigate to a Medium article in the authenticated Chrome session and
     extract its title and body content."""
     try:
-        browser = pychrome.Browser(url=CDP_URL)
-        tab = browser.new_tab()
-        tab.start()
+        async with manager.scoped_page() as page:
+            await goto(page, req.url, wait_until="networkidle")
 
-        tab.Network.enable()
-        tab.Page.enable()
+            await wait_for_selector(page, "article", timeout=15_000)
 
-        # Navigate and wait for load
-        tab.Page.navigate(url=req.url)
-        tab.wait(5)
+            title = await extract_text(page, "h1")
+            content = await extract_text(page, "article")
 
-        # Extract content via DOM evaluation
-        result = tab.Runtime.evaluate(
-            expression="""
-            (() => {
-                const title = document.querySelector('h1')?.innerText || '';
-                const article = document.querySelector('article');
-                const content = article ? article.innerText : document.body.innerText;
-                return JSON.stringify({ title, content });
-            })()
-            """
-        )
-
-        tab.stop()
-        browser.close_tab(tab)
-
-        data = __import__("json").loads(result["result"]["value"])
-        return MediumResponse(url=req.url, title=data["title"], content=data["content"])
+            return MediumResponse(url=req.url, title=title, content=content)
 
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))

@@ -1,14 +1,19 @@
-"""Generic scraper – one-off page extraction via CDP."""
+"""Generic scraper – one-off page extraction via Playwright."""
 
 from __future__ import annotations
 
-import pychrome
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-router = APIRouter()
+from app.toolkit import (
+    manager,
+    goto,
+    extract_html,
+    get_page_metadata,
+    wait_for_timeout,
+)
 
-CDP_URL = "http://host.docker.internal:9222"
+router = APIRouter()
 
 
 class GenericRequest(BaseModel):
@@ -26,32 +31,16 @@ class GenericResponse(BaseModel):
 async def scrape_generic(req: GenericRequest):
     """Navigate to any URL and return the page title and full HTML."""
     try:
-        browser = pychrome.Browser(url=CDP_URL)
-        tab = browser.new_tab()
-        tab.start()
+        async with manager.scoped_page() as page:
+            await goto(page, req.url, wait_until="domcontentloaded")
 
-        tab.Network.enable()
-        tab.Page.enable()
+            if req.wait_seconds > 0:
+                await wait_for_timeout(page, req.wait_seconds * 1000)
 
-        tab.Page.navigate(url=req.url)
-        tab.wait(req.wait_seconds)
+            meta = await get_page_metadata(page)
+            html = await extract_html(page, "html", outer=True)
 
-        result = tab.Runtime.evaluate(
-            expression="""
-            (() => {
-                return JSON.stringify({
-                    title: document.title,
-                    html: document.documentElement.outerHTML
-                });
-            })()
-            """
-        )
-
-        tab.stop()
-        browser.close_tab(tab)
-
-        data = __import__("json").loads(result["result"]["value"])
-        return GenericResponse(url=req.url, title=data["title"], html=data["html"])
+            return GenericResponse(url=req.url, title=meta["title"], html=html)
 
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
